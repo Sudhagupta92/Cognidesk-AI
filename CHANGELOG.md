@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Local development infrastructure with docker compose: PostgreSQL 17 with pgvector and Mailpit for catching emails.
+- `.env.example` documenting every backend and AI service setting.
+- Development guide in `docs/DEVELOPMENT.md`.
+- Spring Boot 4.0 backend in `backend/` (Java 21, Maven wrapper): `dev`, `test` and `prod` profiles, Flyway baseline migration (pgvector extension and `ai` schema), health and info endpoints, OpenAPI docs with Swagger UI.
+- Consistent JSON error responses (RFC 9457 problem details with a `code` and, for validation failures, a list of field errors).
+- Backend integration tests against a real PostgreSQL with Testcontainers, plus a JaCoCo coverage report.
+- GitHub Actions CI: the backend build and tests run on every pull request and on `main`, with path filters and a single `ci-ok` status check. The README shows a CI badge.
+- Branch protection on `main`: changes only through pull requests with a green `ci-ok` check; force-pushes and branch deletion are blocked.
+- Weekly Dependabot updates for Maven dependencies and GitHub Actions.
+- Users table with roles (customer, agent, admin), emails stored trimmed and lowercase, and constraints enforced by the database.
+- Passwords are hashed with BCrypt (strength 12) and must have 8 to 72 characters with at least one letter and one digit.
+- The first admin account is created on startup from `ADMIN_EMAIL` / `ADMIN_PASSWORD` when no active admin exists.
+- Sign-up, login and current-user endpoints (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `GET /api/v1/auth/me`) with 15-minute JWT access tokens (HS256).
+- Every endpoint except sign-up, login, health, info and the API docs requires a bearer token; authentication and permission failures return problem details with codes `UNAUTHORIZED` / `FORBIDDEN`.
+- Login is limited to 5 attempts per minute per client address and email (`429` with `Retry-After`).
+- Swagger UI has an "Authorize" button for bearer tokens.
+- API guide in `docs/API.md` with the authentication flow, examples and error codes.
+- Refresh tokens: sign-up and login also set an HttpOnly, `SameSite=Strict` cookie that `POST /api/v1/auth/refresh` swaps for a new access token. Each refresh token works once and is replaced (rotation); reusing an old one ends the whole session. Sessions last 7 days from the last refresh (`JWT_REFRESH_TTL`).
+- `POST /api/v1/auth/logout` ends the session and clears the cookie, also with an expired access token.
+- Refresh and logout require the header `X-Requested-With: helpdesk`.
+- A daily job deletes refresh tokens that expired more than a day ago.
+- User administration for admins: `GET /api/v1/users` (filter by role, active flag and a search text over email and name; paged and sortable), `GET /api/v1/users/{id}`, `POST /api/v1/users` (create a customer, agent or admin) and `PATCH /api/v1/users/{id}` (name, role, active flag). Other roles get `403`.
+- The last active admin can't be demoted or deactivated, also when two admins act at the same moment, and admins can't demote or deactivate themselves (`409 CONFLICT`).
+- Deactivating a user or changing their role ends all their sessions at once; reactivated users sign in again with their password.
+- `POST /api/v1/auth/change-password` lets any signed-in user change their password. Their other sessions end; the current one stays signed in. It shares the login rate limit.
+- List endpoints return a common page format (`content`, `page`, `size`, `totalElements`, `totalPages`), cap the page size at 100 and reject unknown sort fields with `400`.
+- Ticket categories (`/api/v1/categories`): six seeded categories (General, Billing / Fees, Technical, Academics, Facilities, Account) with descriptions. Every signed-in user reads the active ones; admins create, rename, describe, deactivate and delete them and can list inactive ones with `?all=true`. Names are unique ignoring case.
+- SLA policies (`/api/v1/sla-policies`): first-response and resolution targets in minutes for each priority (LOW, MEDIUM, HIGH, URGENT), seeded with 1440/7200, 480/4320, 120/1440 and 30/240. Everyone signed in reads them; admins change them (1 minute to 60 days, first response before resolution).
+- Admin settings (`/api/v1/settings`): `ai.auto_apply_classification` (default `false`), `ticket.auto_close_days` (default `3`, 1-30) and `ticket.reopen_window_days` (default `7`, 1-30), validated by type and range; each change records when and by whom.
+- The database enforces the new rules too: trimmed, case-insensitively unique category names, valid SLA minutes and only known setting keys.
+- Category, SLA and settings changes are refused (`403`) for an admin whose admin access ended after their token was issued, and every admin change is logged.
+
+### Changed
+- A JSON value of the wrong type (for example an unknown role, or text where a number belongs) and a path or query value that can't be converted now return `400 VALIDATION_FAILED` with the field name and what it accepts, instead of a general message. The rejected value is never repeated in the answer.
+- A decimal number sent for a whole-number field (for example `90.9` minutes) is now refused with `400` instead of being cut to `90`, and a number too large for its field is reported as out of range on that field.
+- User objects in API responses (`/auth/me`, sign-up, login, refresh) now also include `active`, `createdAt` and `lastLoginAt`.
+- Times are kept at microsecond precision, the same as the database, so a time in a response always equals the stored value.
+- The PostgreSQL image is pinned to `pgvector/pgvector:0.8.7-pg17` instead of the moving `pg17` tag.
+- The backend runs on Spring Boot 4.2 (4.2.0, up from 4.0.10) with springdoc-openapi 3.2.1 (up from 3.0.3). No change in API behaviour.
+- Dependabot no longer proposes new Spring Boot minor or major lines; those upgrades are planned by hand. Patch releases still arrive automatically.
+- `.env.example` leaves `ADMIN_PASSWORD` empty, so no shared default admin password exists.
+- The backend now requires `JWT_SECRET` (base64, at least 256 bits) in every profile and refuses to start without it. `.env.example` leaves it empty and shows how to generate one.

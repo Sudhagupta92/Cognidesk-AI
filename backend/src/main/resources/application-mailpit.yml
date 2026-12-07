@@ -1,0 +1,20 @@
+# Optional local-only email testing profile using Mailpit (docker-compose.yml: 1025 SMTP, 8025 Web UI).
+# Activate alongside dev: --spring.profiles.active=dev,mailpit
+spring:
+  mail:
+    host: localhost
+    port: 1025
+    username: ""
+    password: ""
+    properties:
+      mail:
+        smtp:
+          auth: false
+          starttls:
+            enable: false
+            required: false
+
+helpdesk:
+  mail:
+    enabled: true
+    from: helpdesk@localhost

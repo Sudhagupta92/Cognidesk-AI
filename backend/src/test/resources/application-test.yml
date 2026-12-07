@@ -1,0 +1,51 @@
+# Profile for automated tests (activated by @IntegrationTest).
+# The database comes from Testcontainers (@ServiceConnection), which overrides spring.datasource.*.
+spring:
+  main:
+    banner-mode: off
+
+# Tests never seed an admin from the developer's shell (ADMIN_EMAIL / ADMIN_PASSWORD).
+# Tests that need an admin create one themselves.
+helpdesk:
+  admin:
+    email: ""
+    password: ""
+  # A fixed, public key for tests only, so tests never depend on JWT_SECRET from the shell.
+  # It is base64 of "helpdesk-test-only-signing-key-0123456789-never-use-outside-tests".
+  jwt:
+    secret: aGVscGRlc2stdGVzdC1vbmx5LXNpZ25pbmcta2V5LTAxMjM0NTY3ODktbmV2ZXItdXNlLW91dHNpZGUtdGVzdHM=
+    access-ttl: 15m
+  refresh-token:
+    # MockMvc requests are plain http.
+    cookie-secure: false
+    # The cleanup job never runs on its own in tests; tests call it directly.
+    cleanup-cron: "-"
+  mail:
+    enabled: false
+    from: helpdesk@test.local
+    app-base-url: http://localhost:5173
+  # Tests always run with deterministic fake embeddings rather than developer shell env.
+  rag:
+    provider: fake
+    embedding-dim: 768
+    chunk-size: 800
+    chunk-overlap: 120
+    top-k: 5
+    min-score: 0.55
+    rrf-k: 60
+    excerpt-max-length: 280
+    max-file-size-bytes: 5242880
+    gemini:
+      api-key: ""
+      chat-model: gemini-3.5-flash-lite
+      embed-model: gemini-embedding-2
+      timeout-ms: 5000
+      temperature: 0.1
+      max-output-tokens: 1024
+
+logging:
+  level:
+    # Container start-up details are only useful when something goes wrong.
+    org.testcontainers: WARN
+    tc: WARN
+    com.github.dockerjava: WARN

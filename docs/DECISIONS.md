@@ -1,0 +1,304 @@
+# Decisions
+
+Short records of the technical decisions I make on this project: what I chose, why, and what I gave up. Newest at the bottom.
+
+Template:
+
+```
+## D<n>: <title> (<YYYY-MM-DD>, task H-0xx)
+- Context: <the problem>
+- Decision: <what I chose>
+- Why: <reasons>
+- Trade-offs / alternatives: <what I gave up, what else I considered>
+```
+
+---
+
+## D1: Monorepo (2026-11-30, task H-001)
+- Context: the system has three parts (Spring Boot backend, FastAPI AI service, React frontend) that change together, for example when an API contract changes.
+- Decision: I keep everything in one repository with `backend/`, `ai-service/` and `frontend/` folders, shared docs at the root.
+- Why: one place to see the whole project, one issue tracker and milestone plan, one history of contributions, and cross-cutting changes land in a single PR. CI uses path filters so each job only runs when its folder changes.
+- Trade-offs / alternatives: separate repos per service would give independent versioning and smaller clones, but would split the history and require coordinating PRs across repos. Not worth it for a solo project with three tightly coupled parts.
+
+## D2: Flyway owns the whole schema, Hibernate only validates (2026-12-01, task H-003)
+- Context: the database is shared by the Spring Boot backend and the Python AI service, which writes to its own `ai` schema. Something has to create and change the tables.
+- Decision: every table, extension and schema, including the `ai` schema, is created by Flyway migrations in `backend/src/main/resources/db/migration`. Hibernate runs with `ddl-auto=validate`: it checks that the entities match the tables and refuses to start if they don't, but never changes the schema itself.
+- Why: one migration tool means one ordered, versioned history of the database that is reviewed in PRs and applied the same way locally, in tests and in production. `validate` catches a missing migration at startup instead of at the first failing query.
+- Trade-offs / alternatives: `ddl-auto=update` is faster to start with but cannot rename or drop safely and leaves no history. Letting the Python service run its own migrations (Alembic) would mean two tools racing over one database. The cost of my choice is that the Python side must wait for a backend migration before it can use a new table.
+
+## D3: Error responses are ProblemDetail plus a `code` (2026-12-01, task H-003)
+- Context: the React app and API clients need errors they can handle in code, and the API must never leak stack traces or internal messages.
+- Decision: every error is an RFC 9457 `ProblemDetail` (`status`, `title`, `detail`, `instance`) with an extra `code` property from the `ErrorCode` enum, and for validation failures an `errors` list of `{field, message}`. One `@RestControllerAdvice` (`GlobalExceptionHandler`) builds them. It extends Spring's `ResponseEntityExceptionHandler`, so Spring's own errors (unknown URL, wrong method, bad JSON) keep their correct status and get a `code` derived from it. Business errors are subclasses of `ApiException`, whose `ErrorCode` also fixes the HTTP status. Anything unexpected becomes `500 INTERNAL_ERROR` with a generic message, and the real exception is logged.
+- Why: ProblemDetail is a standard that Spring supports out of the box, so I don't invent my own error format. The `code` is stable for clients even if I reword a message.
+- Trade-offs / alternatives: I added one code beyond my original list, `BAD_REQUEST`, for client errors that have no better code (for example `405 Method Not Allowed`), so every error response has a `code`. Controllers do not use `@Validated`: Spring MVC validates `@RequestParam`/`@PathVariable` constraints itself and reports them as `HandlerMethodValidationException`, which I map to `VALIDATION_FAILED`. `@Validated` on a controller switches to proxy-based validation that throws a different exception and would end up as a 500.
+
+## D4: The backend JVM runs in UTC (2026-12-01, task H-003)
+- Context: the PostgreSQL JDBC driver sends the JVM's time zone to the server when it connects. On a Windows machine in India, Java reports the old zone name `Asia/Calcutta`. PostgreSQL images based on Debian trixie (for example `postgres:latest`) no longer ship that alias and reject the login with `invalid value for parameter "TimeZone"`.
+- Decision: `HelpdeskApplication.main` sets the default time zone to UTC before Spring starts, and the test JVM gets `-Duser.timezone=UTC` through the Surefire `argLine`. Hibernate also reads and writes timestamps in UTC (`hibernate.jdbc.time_zone`), and the code takes time from an injected UTC `Clock`.
+- Why: the app stores `timestamptz` in UTC anyway, so a UTC JVM removes a whole class of "works on my machine" time bugs. It also makes the app independent of the database image's OS version.
+- Trade-offs / alternatives: setting `TZ=UTC` only in Docker would not help local runs or tests on Windows. Formatting times in the user's local zone is the frontend's job.
+
+## D5: Pinned database image and shared Testcontainers setup (2026-12-01, task H-003)
+- Context: integration tests should run against the same database as development, and local, test and CI databases must not drift apart.
+- Decision: compose and the tests use the exact tag `pgvector/pgvector:0.8.7-pg17` (bookworm based). Integration tests are marked with one annotation, `@IntegrationTest` (`@SpringBootTest`, MockMvc, the `test` profile and the Testcontainers configuration). Because every integration test uses the same configuration, Spring's test context cache gives them one shared application context and one PostgreSQL container. Spring Boot is on the 4.2.x line (4.2.0), with springdoc-openapi 3.2.1, the springdoc line built for Boot 4.2 (see the update below).
+- Why: a moving tag like `pg17` can change the pgvector version (or the OS) under me between two runs. Starting one container per test class would make the suite much slower as it grows.
+- Trade-offs / alternatives: I have to bump the tag by hand to get pgvector updates. I first stayed on Boot 4.0 (4.0.10 with springdoc 3.0.3) and planned to move up in a dedicated task, together with the matching springdoc line.
+- Update (2026-12-01, task H-004b): I moved the backend from Boot 4.0.10 to 4.2.0 and springdoc from 3.0.3 to 3.2.1.
+  - Why now: the 4.0 line is close to the end of its open-source support, and the codebase is still tiny, so an upgrade costs almost nothing today and more with every feature. Dependabot proposed the same jump; I did it on my own branch so I could read the release notes and prove it with a real run, not only with CI.
+  - What I checked: the Boot 4.1 and 4.2 upgrade notes and the Flyway 12 release notes. Nothing the backend uses was removed or renamed. The tests don't use `TestRestTemplate` (deprecated in 4.2). The one visible default change is that Tomcat now sends relative redirects (`Location: /swagger-ui/index.html`), which browsers and proxies handle fine, so I kept it. springdoc 3.2.1 is the first 3.2.x release built against Boot 4.2.0 (3.2.0 was built on 4.1.2), and it brings a swagger-ui with fixed DOMPurify advisories.
+  - Spring AI: the MCP server starter is needed later. Spring AI 2.1.0 (GA, 2026-11-20) is built against Boot 4.2.0, while the 2.0.x line (latest 2.0.3) is built against Boot 4.1. So the MCP work will use Spring AI 2.1.x, not 2.0.x.
+  - Result: all tests pass. On a real local run the health check is UP, the OpenAPI JSON and Swagger UI load, and Flyway validated the existing V1 migration without re-running it.
+
+## D6: CI with one aggregate required check (2026-12-01, task H-004)
+- Context: the repository will hold three parts (backend, AI service, frontend), each with its own CI job. Branch protection has to name the checks that must pass, and a job skipped by a path filter never reports a status, so a PR that waits on it can never be merged.
+- Decision: one workflow, `.github/workflows/ci.yml`. A `changes` job uses `dorny/paths-filter` to decide which parts a PR touches, and each part's job runs only when its folder (or the workflow itself) changed. On `main` every job always runs. A final `ci-ok` job runs with `if: always()`, needs every other job, and fails if any of them failed or was cancelled; skipped counts as fine. `ci-ok` is the only required status check. Every third-party action is pinned to a full commit SHA with the version in a comment, and Dependabot keeps those pins up to date.
+- Why: with a single aggregate check, adding the AI service and frontend jobs later only means adding them to `ci-ok`'s `needs`, and branch protection never has to change. Path filters keep a docs-only PR fast. Running everything on `main` means the badge always reflects a full build of the merged code. A tag such as `v7` can be moved to point at different code; a commit SHA cannot, which protects the pipeline from a compromised or changed action.
+- Trade-offs / alternatives: listing each job as a required check is simpler at first but breaks as soon as a job is skipped or renamed. Path filters can miss a dependency between folders; I include `docker-compose.yml` and the workflow files in the backend filter, and `main` runs everything as a safety net. SHA pins are harder to read, which is why each one carries its version comment.
+
+## D7: Protect `main` with a repository ruleset (2026-12-01, task H-004)
+- Context: `main` should only change through a pull request with green CI. I'm the only developer, so a required review is impossible (GitHub doesn't let me approve my own PR), but I still want a way out in an emergency.
+- Decision: a repository ruleset (not classic branch protection) on the default branch: pull request required with 0 approvals, required status check `ci-ok` with "branch must be up to date", force-pushes and deletion blocked. The Repository admin role may bypass the rules **for pull requests only**.
+- Why: with classic branch protection, "do not enforce for admins" also lets the owner push straight to `main`, so the protection would not stop my own mistakes. The ruleset's pull-request-only bypass keeps an emergency path (I can merge my own PR even if CI is broken) while a direct push to `main` is still rejected, even for me. Rulesets are also GitHub's newer mechanism, can be read back as one JSON document, and can be switched to "disabled" without deleting them.
+- Trade-offs / alternatives: "up to date" means a PR must be updated (merge `main` into it) and re-tested whenever `main` moves, which costs an extra CI run. For a solo project that is cheap and guarantees that what lands on `main` was tested exactly as merged.
+
+## D8: Audit timestamps come from the application clock (2026-12-01, task H-005)
+- Context: almost every table has `created_at` and `updated_at`. Setting them by hand in each service is easy to forget, and SLA and report logic later depends on these times being right and testable.
+- Decision: entities extend a `@MappedSuperclass` `AuditedEntity` whose fields carry `@CreatedDate` / `@LastModifiedDate` and are filled by Spring Data JPA auditing (`AuditingEntityListener`). `JpaAuditingConfig` enables auditing with `dateTimeProviderRef` pointing at a `DateTimeProvider` that reads the injected `Clock`. `created_at` is mapped `updatable = false`.
+- Why: one source of time for the whole app (D4: UTC `Clock`), so a test can freeze or move time and assert exact timestamps. The auditing config lives in its own class, not on the main application class, so web slice tests don't need JPA.
+- Update (2026-12-02, task H-008): the `Clock` bean now ticks in whole microseconds (`Clock.tick(Clock.systemUTC(), 1 µs)`). PostgreSQL stores `timestamptz` with microsecond precision and rounds anything finer, so a response built from the entity showed `...467879900Z` for a value stored as `...467880Z`. Now the two are always equal.
+- Trade-offs / alternatives: a database default (`DEFAULT now()`) or a trigger would also work, but the time would come from the database server and tests could not control it. Hibernate's `@CreationTimestamp` uses the JVM clock directly. Repository tests run as a `@DataJpaTest` slice (meta-annotation `@RepositoryTest`) with a movable test clock; that is a second cached Spring context with its own PostgreSQL container next to the `@IntegrationTest` one, which costs a few seconds per test run.
+
+## D9: Emails are normalized in Java and checked by the database (2026-12-01, task H-005)
+- Context: "Asha@Example.com " and "asha@example.com" must be the same account, both for sign-up (no duplicates) and for login.
+- Decision: every email that enters the system goes through `EmailNormalizer.normalize` (strip surrounding whitespace, lowercase with `Locale.ROOT`); the `User` constructor calls it too. The `users` table has a check constraint `email = lower(btrim(email))` and a plain unique constraint on `email`.
+- Why: because only one spelling can be stored, the ordinary unique index is enough to make emails unique regardless of case, and lookups can use it directly. The check means a bug or a manual SQL insert can never store a second spelling. `Locale.ROOT` avoids locale-dependent lowercasing (in Turkish, `I` lowercases to a dotless `ı`).
+- Trade-offs / alternatives: the `citext` extension or a unique index on `lower(email)` would also work, but every query would then need to match that expression, and the stored value could still differ from what the app compares. The database's `lower()` and Java's lowercasing could disagree on rare non-ASCII characters; then the insert is rejected (a safe failure), not stored twice.
+
+## D10: BCrypt with strength 12, and password rules that respect its 72-byte limit (2026-12-01, task H-005)
+- Context: passwords must be stored so that a database leak does not reveal them, and the rules must be the same for sign-up and for the seeded admin.
+- Decision: a `PasswordEncoder` bean `BCryptPasswordEncoder(12)` (`PasswordConfig`, kept apart from the HTTP security config). A `PasswordPolicy` component returns clear messages: 8 to 72 characters (counted as Unicode code points, so an emoji is one character), at least one letter and one digit (any alphabet), and at most 72 bytes in UTF-8.
+- Why: BCrypt is slow on purpose and salts every hash; strength 12 takes a few hundred milliseconds per hash on a laptop, which makes guessing expensive but keeps login fast enough. The cost is stored in each hash, so it can be raised later. BCrypt only reads the first 72 bytes, and Spring Security refuses to hash longer input, so a 40-character password in Hindi or with accents could pass a character-only limit and then fail. Checking bytes gives the user a clear message instead of a server error.
+- Trade-offs / alternatives: Argon2 is the newer recommendation but needs an extra library (Bouncy Castle) and more tuning; BCrypt is built into Spring Security and well understood. Spaces are allowed so people can use passphrases.
+
+## D11: The first admin is seeded from the environment (2026-12-01, task H-005)
+- Context: nobody can register as an admin, so a new installation needs a way to get the first one without editing the database by hand.
+- Decision: `InitialAdminSeeder` (an `ApplicationRunner`) reads `ADMIN_EMAIL` / `ADMIN_PASSWORD` through `@ConfigurationProperties` (`helpdesk.admin.*`, `@Email` validated). On startup: if an active admin exists, it does nothing; if a value is missing, it logs one warning and the app starts; if the password breaks the password rules, startup fails with the reasons; if the email already belongs to another account, it logs a warning and leaves that account alone; otherwise it creates an active ADMIN "Administrator" with the normalized email and a BCrypt hash, and logs only the email.
+- Why: the values are needed once, so later changes to them must not overwrite a real admin. A missing value should not block local development, but a weak admin password must never be accepted quietly. Promoting an existing account to admin because its email matches the setting would be a privilege escalation. `.env.example` leaves `ADMIN_PASSWORD` empty so nobody runs with a password copied from the repository. `AdminProperties.toString()` hides the password.
+- Trade-offs / alternatives: a SQL seed migration would put a password hash in git and in every environment. A setup page on first launch is friendlier but is an attack surface on a fresh public deployment. A small race (two instances starting at once on an empty database) is caught by the unique email constraint: one of them fails to start and can simply be restarted.
+
+## D12: Access tokens are HS256 JWTs from Spring Security's own JOSE support (2026-12-01, task H-006)
+- Context: the API needs stateless authentication: a short-lived token the client sends with every request, which the server can check without a database lookup.
+- Decision: I use `spring-boot-starter-security-oauth2-resource-server` (the Boot 4 name; the old `spring-boot-starter-oauth2-resource-server` is deprecated). `NimbusJwtEncoder` signs and `NimbusJwtDecoder` checks tokens with one shared secret, HMAC-SHA256. The decoder accepts **only** HS256 with our key, so `alg=none`, other algorithms and other keys are rejected. It also requires issuer `helpdesk`, a subject and an expiry, and checks expiry against the injected `Clock` with zero clock skew. Claims: `sub` (user id), `email`, `role`, `iss`, `iat`, `exp`; lifetime `JWT_ACCESS_TTL`, default 15 minutes. `JWT_SECRET` is base64 and must decode to at least 32 bytes (256 bits, the HS256 minimum); it has no default and the app refuses to start without a valid one **in every profile**, not only in prod. Tests use a fixed, public test-only key from `application-test.yml`. The `role` claim becomes a `ROLE_` authority, and method security (`@PreAuthorize`) is enabled.
+- Why: the resource-server support already contains the bearer-token filter, the decoder, the validators and the authentication object, all maintained by the Spring Security team. With jjwt I would write and test my own filter, and the parsing and validation rules would be mine to get right. One shared secret is enough because this backend is the only issuer and the only reader of the tokens. Zero skew is safe for the same reason (one clock), and it makes "15 minutes" exact. Requiring the secret everywhere means a misconfigured deployment can never start with a guessable or development key, and a missing local value fails loudly with the command to generate one.
+- Trade-offs / alternatives: jjwt has a friendlier API for building tokens. An RSA key pair would let other services verify tokens without the secret, which I don't need yet; switching later only changes the key setup. A token stays valid until it expires even if the user is disabled or changes role; the 15-minute lifetime bounds that, and `/auth/me` always reads the user from the database. `exp` and `sub` need explicit validators because Spring's timestamp validator skips a token that has no `exp`.
+
+## D13: Authentication errors, account enumeration and timing (2026-12-01, task H-006)
+- Context: login and sign-up answers can tell an attacker which emails have accounts, either by the message or by how long the answer takes.
+- Decision: an unknown email and a wrong password both get `401 UNAUTHORIZED` "Invalid email or password". For an unknown email the service still runs one BCrypt check against a dummy hash (a real BCrypt hash of a random value, made at startup with the same strength), so both cases take about the same time. A disabled account gets `403 FORBIDDEN` "This account is disabled", but only **after** the right password. Sign-up with an existing email gets `409 CONFLICT` "An account with this email already exists". Every 401 and 403, including those raised by the security filters (missing, malformed, expired, wrongly signed or wrong-algorithm token), is the same problem-detail JSON with a `WWW-Authenticate: Bearer` header; the detail never says *why* a token was rejected.
+- Why: the same message and similar timing at login close the easy enumeration path. Telling a disabled user why they can't get in is only safe once they have proven they own the account. For the filter errors I hand the exception to Spring MVC's exception resolver, so the JSON is built by the same `GlobalExceptionHandler` as every other error instead of a second hand-written copy.
+- Trade-offs / alternatives: the 409 on sign-up does reveal that an email is registered. I accept that for now: a sign-up form that silently "succeeds" would need email verification to tell the real owner, and that doesn't exist yet. The login rate limit (D14) also slows down probing. Revisit when email verification arrives.
+
+## D14: A small in-memory login rate limiter (2026-12-01, task H-006)
+- Context: without a limit, an attacker can guess passwords as fast as BCrypt allows.
+- Decision: my own `LoginRateLimiter`, no extra library: at most 5 attempts per minute for each pair of client address and normalized email, in a fixed one-minute window that starts with the first attempt. Every attempt counts, successful or not. Blocked attempts get `429 RATE_LIMITED` with `Retry-After` in seconds, and never reach the database or BCrypt. Time comes from the injected `Clock`. Windows live in a `ConcurrentHashMap` (updated atomically with `compute`), and expired ones are removed at most once a minute. A warning is logged once per blocked window, with the address but not the email. The client address is `HttpServletRequest.getRemoteAddr()`.
+- Why: about 60 lines that I can test completely with a movable clock, against a dependency (Bucket4j) for one counter. Keying on address and email together means people behind one shared address (a college network) don't lock each other out, and one attacker can't lock a real user out from elsewhere. Memory stays bounded: only pairs seen in the last minute are kept, and creating a new pair costs one BCrypt check, which caps how fast pairs can grow.
+- Trade-offs / alternatives: the state is per instance and lost on restart, fine for one instance; several instances would need a shared store such as Redis. An attacker with many addresses can still try one account slowly from each; a per-account limit would cover that, at the cost of letting attackers lock accounts. Behind a reverse proxy `getRemoteAddr()` is the proxy's address, so every client would share one counter: the deployment task must configure forwarded headers (`server.forward-headers-strategy`) and trust only the proxy.
+
+## D15: CSRF protection stays off for the bearer-token API (2026-12-01, task H-006)
+- Context: Spring Security enables CSRF protection by default, which makes every POST without a CSRF token fail.
+- Decision: CSRF protection is disabled and sessions are stateless (`SessionCreationPolicy.STATELESS`, no form login, HTTP Basic or logout page). The default security headers stay on (`X-Content-Type-Options`, `X-Frame-Options: DENY`, `Cache-Control: no-store`, ...).
+- Why: CSRF works because a browser attaches cookies to cross-site requests by itself. This API authenticates with an `Authorization` header that the browser never adds on its own, and no session cookie exists, so a forged cross-site request arrives without credentials and gets a 401. A CSRF token would protect nothing here. `Cache-Control: no-store` keeps responses that contain tokens out of caches.
+- Trade-offs / alternatives: this changes as soon as a cookie carries a credential. The refresh-token cookie planned next will be `SameSite=Strict`, and its endpoints will also require a custom header (`X-Requested-With`) that a cross-site form cannot send. I will revisit this decision then.
+- Update (2026-12-01, task H-007): a cookie now carries a credential, the refresh token, so I checked this decision again. I still use no CSRF tokens.
+  - The bearer API is unchanged: it never reads the cookie, so it still needs no CSRF protection.
+  - The cookie is only sent to `/api/v1/auth` (its `Path`), and only two endpoints there read it: `POST /refresh` and `POST /logout`. I protect them in two independent ways (details in D19):
+    - The cookie is `SameSite=Strict`, so the browser does not attach it to any request that another site starts.
+    - Both endpoints refuse a request without `X-Requested-With: helpdesk` with `403`, before they look at the cookie. A cross-site HTML form can't set custom headers. A cross-site script can only send one after a CORS preflight, and this API allows no other origin (a test checks that the preflight gets no `Access-Control-Allow-Origin`).
+  - Even a successful forged refresh would gain the attacker nothing: the new access token is in the response body, which another origin can't read. A forged logout is a nuisance, not a breach, and the header stops it anyway.
+  - Spring's CSRF token support would need a second cookie plus a token endpoint, and the frontend would have to echo the token back. That protects the same two endpoints that the header already protects.
+
+## D16: No database transaction around password hashing (2026-12-01, task H-006)
+- Context: one BCrypt check at strength 12 takes a few hundred milliseconds. A method-level `@Transactional` takes a pooled database connection at the start and holds it until the end.
+- Decision: `login` and `register` are not `@Transactional`. Login runs the rate limit, reads the user in the repository's own short read transaction, checks the password without any transaction, and writes `last_login_at` in its own short transaction (`TransactionOperations`). Sign-up hashes the password first and saves it with one atomic `saveAndFlush`; only a violation of the unique email constraint (`users_email_key`) becomes a 409, other integrity errors stay 500s. Sign-up and login also ignore any `Authorization` header, so a stale token can't block them.
+- Why: with the default pool of 10 connections, a burst of logins holding a connection for the whole hash would make every other request wait for a connection. Keeping the hash outside transactions means a connection is held only for the few milliseconds of real database work.
+- Trade-offs / alternatives: the read and the login-time write are two transactions instead of one. Nothing depends on them being atomic, because the login time is informational. A larger pool would only hide the problem.
+
+## D17: Rotating refresh tokens in families, stored as SHA-256 hashes (2026-12-01, task H-007)
+- Context: access tokens live 15 minutes (D12). Users should stay signed in for days without the app keeping a long-lived credential where JavaScript can read it, and a stolen long-lived token must not work forever.
+- Decision:
+  - A refresh token is 32 random bytes from `SecureRandom`, sent as 43 base64url characters. The `refresh_tokens` table stores only its SHA-256 hash (lowercase hex, unique, checked by a constraint). The raw value is never stored or logged.
+  - Every login or sign-up starts a **family** (`family_id`, a UUID). Each refresh marks the presented token `ROTATED`, creates the next token of the same family with a full lifetime (`JWT_REFRESH_TTL`, 7 days) and links the two through `replaced_by_id`.
+  - A token that is presented again after it was rotated means someone kept a copy. The whole family is revoked (`REUSE_DETECTED`), and the server logs a warning. Logout revokes the family (`LOGOUT`). A refresh for a disabled user revokes it (`USER_DISABLED`). Every refresh failure is the same `401` "Session expired, please sign in again".
+  - Concurrency is handled with row locks in PostgreSQL:
+    - A refresh reads its token with `SELECT ... FOR UPDATE`, so two refreshes of one token run one after the other.
+    - Revoking a family first locks the family's usable tokens and then runs a bulk `UPDATE`. If a rotation of that family is in flight, the lock waits for it to commit, and the `UPDATE` (a new statement with a fresh snapshot under READ COMMITTED) then also revokes the token that rotation just created. A test holds such a rotation open on purpose and fails if the lock is removed.
+  - `rotate` is `@Transactional(noRollbackFor = UnauthorizedException.class)`, and so is `AuthService.refresh`, which wraps it. The revocations must be committed even though the method then throws a `401`; Spring's default (roll back on any runtime exception) would quietly undo them.
+  - A daily job (03:30 UTC, `helpdesk.refresh-token.cleanup-cron`, off in tests) deletes tokens that expired more than a day ago.
+- Why:
+  - Rotation makes every token single-use, so a copied token is either useless or gives itself away the first time both copies are used.
+  - Families let me end exactly one login (one device) without signing the user out everywhere.
+  - SHA-256 is enough here, unlike for passwords: the input is 256 random bits, which can't be guessed, so a slow hash would only slow down every refresh. A plain hash also allows a direct lookup through the unique index.
+  - With hashes only, a database leak gives the attacker nothing to send.
+- Trade-offs / alternatives:
+  - A JWT as the refresh token could not be revoked or rotated without a table anyway.
+  - The server-side table costs one row per login and refresh, which the cleanup job bounds.
+  - If the response to a successful refresh is lost on the network, the client still holds a used token, and the session ends when it retries more than 10 seconds later. That is the price of single-use tokens.
+  - Disabling a user does not revoke their families at that moment. The next refresh does, and the access token expires within 15 minutes. The user admin task can revoke them directly.
+  - Update (2026-12-02, task H-008): deactivating a user, changing their role or changing their own password now revokes their families at once (D23, D24). The refresh-time check for disabled users stays as a second line of defence.
+
+## D18: A 10-second grace window before a reused token counts as stolen (2026-12-01, task H-007)
+- Context: with strict rotation, two browser tabs that refresh at the same moment both send the same cookie. The row lock lets the first one rotate the token, and the second then finds it already used. Without special handling that looks like theft, and the user would be signed out for nothing.
+- Decision: a token rotated less than `helpdesk.refresh-token.reuse-grace-period` ago (default 10 s) gets a plain `401` and nothing else: no revocation, no warning, only a debug log line. Later reuse revokes the family. The same rule applies on logout: within the window it is a normal logout from a tab that hasn't seen the new cookie yet, later it counts as reuse. The frontend retries a failed refresh once, because the browser's cookie jar then already holds the new token from the other tab. The setting must be zero or more and shorter than the token lifetime, or the app refuses to start.
+- Why: 10 seconds covers parallel requests and slow networks with room to spare, and it is short enough that an attacker can't plan around it. Inside the window the old token still can't be used: it only fails without side effects.
+- Trade-offs / alternatives:
+  - A thief who replays a token within 10 seconds of the real rotation is not detected. They gain nothing (the replay is refused), but the alarm is missed; the next replay after the window still triggers it.
+  - Returning the same new token to both tabs would avoid the 401, but would mean keeping the raw token around for those 10 seconds, which breaks "only hashes are stored".
+  - Every refresh failure keeps the same message, so a caller can't tell a race from a dead session. I accept that and use the retry-once rule instead.
+  - I don't clear the cookie on a refresh `401`. In the two-tab race, the losing tab's response could arrive after the winner's new cookie and delete it.
+
+## D19: The refresh token travels in a locked-down cookie, and its endpoints need a custom header (2026-12-01, task H-007)
+- Context: the browser app needs to keep the refresh token somewhere that survives a page reload but that page scripts can't read, and the cookie endpoints must not be usable by other sites.
+- Decision:
+  - One helper (`RefreshTokenCookies`) builds every `Set-Cookie`: name `helpdesk_refresh`, `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth`, `Max-Age` = the token's remaining lifetime, and `Secure` unless `helpdesk.refresh-token.cookie-secure` is false.
+    - Only the `dev` and `test` profiles set it to false, for plain `http://localhost`. There is deliberately no environment variable for it, and a test binds the production settings and checks that `Secure` is on.
+    - Clearing uses the same attributes with `Max-Age=0`; otherwise the browser would keep the original cookie.
+  - Sign-up and login set the cookie, and their JSON body is unchanged. `POST /auth/refresh` reads only the cookie (no body). `POST /auth/logout` revokes the family, clears the cookie and always answers `204`, even with no cookie or an unknown one.
+  - Both endpoints require `X-Requested-With: helpdesk` (else `403 FORBIDDEN`). They are public in the security chain, and the bearer-token resolver ignores the `Authorization` header there, so an expired access token can't block a refresh or a logout.
+- Why:
+  - `HttpOnly` keeps the token away from XSS. `SameSite=Strict` together with the header covers CSRF (see the D15 update).
+  - `Path` limits where the browser sends it, so ordinary API calls never carry it.
+  - `Max-Age` makes the browser drop the cookie when the server would refuse it anyway.
+  - Idempotent logout means the client never has to handle an error just to sign out.
+- Trade-offs / alternatives:
+  - `localStorage` would be simpler for the frontend but readable by any injected script.
+  - `SameSite=Strict` means that a user who follows a link to the app from another site starts without a refresh cookie on that first navigation. That doesn't affect the app's own API calls, which are same-site.
+  - If the frontend is ever served from another site than the API, the cookie and CORS setup have to be revisited.
+
+## D20: My own page format and an allow-list for sorting (2026-12-02, task H-008)
+- Context: the user list is the first list endpoint, and tickets will follow. Spring can bind `page`, `size` and `sort` into a `Pageable` and serialize a `Page` by itself.
+- Decision:
+  - Every list returns my own record `PageResponse` (`content`, `page`, `size`, `totalElements`, `totalPages`), built from a Spring `Page`.
+  - `PageRequests` parses the three parameters itself: `page` 0 or more, `size` 1 or more and capped at 100, and `sort` as `field` or `field,asc|desc`, where the field must be on the endpoint's allow-list. Every invalid value becomes `400 VALIDATION_FAILED` with all field errors at once.
+  - Every sort gets the id as a final tie-breaker in the same direction.
+- Why:
+  - Spring's `Page` JSON contains internal details and has changed shape between versions; my own record makes the response a fixed part of the API.
+  - With a bound `Pageable`, `sort=anything` reaches Hibernate, and an unknown property only fails inside the query, as a 500. The allow-list turns that into a clear 400 before any SQL runs, and a client can't sort by a column it should not see, such as the password hash.
+  - Without the id tie-breaker, rows with the same `createdAt` can come back in a different order on each query, so a row can show up on two pages or on none.
+  - A page number whose row offset (page x size) doesn't fit an `int` is a 400 too: Spring Data passes the offset to the query as an `int` and would otherwise fail with a 500.
+- Trade-offs / alternatives: only one sort field per request; enough for now. A size above 100 is capped rather than refused, and the response's `size` shows the size actually used. Validating the bound `Pageable` afterwards would also work but leaves Spring's quirks in place (for example a `sort` value with several commas).
+
+## D21: The last active admin is protected with row locks (2026-12-02, task H-008)
+- Context: if no active admin is left, nobody can manage users any more; the only way back is editing the database by hand. A plain check ("are there at least two active admins?") is not enough when two admins act at the same moment: under PostgreSQL's default isolation (READ COMMITTED) two admins demoting each other both count two admins, each updates a different row, both commit, and none is left. This is called write skew: the rule spans several rows, so no single row conflict stops it.
+- Decision:
+  - Before any change that touches a user's role or active flag, `UserService.update` locks every active admin row with `SELECT ... FOR UPDATE` (Hibernate uses `FOR NO KEY UPDATE` on PostgreSQL), always ordered by id, and then locks the target user's row.
+  - The change is refused with `409 CONFLICT` when it would remove an active admin and no *other* active admin is among the locked rows.
+  - Name-only changes don't take the admin locks.
+- Why:
+  - The second transaction waits for the first one's locks. When it gets them, PostgreSQL checks the locked rows again against the `WHERE` clause, so the admin who was just demoted is no longer returned, and the count is correct.
+  - Locking in id order means two transactions always ask for the same rows in the same order, so they can't wait for each other in a circle (a deadlock).
+  - I proved it with a test that holds the first demotion open until the second one waits for the lock, and with five plain parallel runs. With the lock removed, all six runs fail and no admin is left.
+- Trade-offs / alternatives:
+  - `SERIALIZABLE` isolation would also catch the write skew, but the losing transaction fails with a serialization error that needs a retry loop, and it changes the behaviour of the whole transaction.
+  - A database trigger that counts admins would protect even manual SQL, but it puts business rules in the database where they are harder to test and explain.
+  - An advisory lock is lighter but invisible in the schema and easy to forget in a new code path.
+  - Admin changes are rare, so making them wait for each other costs nothing in practice.
+  - A user promoted to admin by a transaction that commits while my lock statement runs is not counted. That can only cause a refusal that wasn't needed, never zero admins.
+
+## D22: Admins can't demote or deactivate themselves (2026-12-02, task H-008)
+- Context: an admin who removes their own admin role or disables their own account locks themselves out at once, and if they were the only admin, the whole system too.
+- Decision:
+  - `PATCH /users/{id}` on your own id with a different role or with `active: false` gets `409 CONFLICT` ("Ask another admin to do it"). Changing your own name, or sending your current role and `active: true` again, is allowed.
+  - User admin needs the role `ADMIN` twice: a URL rule in the security filter chain, and `@PreAuthorize("hasRole('ADMIN')")` on the controller.
+- Why:
+  - Demotion is easy to click by mistake and hard to undo alone, so it should need a second person.
+  - The URL rule runs before the request body is read, so an agent or customer always gets a `403` and never learns about validation rules from a `400`. The annotation keeps the controller safe if the URL rule is ever changed; a test calls the controller bean directly to prove it works on its own.
+- Trade-offs / alternatives: an organization with a single admin must first make a second admin to hand over the role. With this rule, the last-admin check (D21) can only fire in a race, or when the acting admin was demoted moments ago and still holds an access token saying ADMIN; a test covers that case. The order of the checks in `PATCH` is: unknown user (404), yourself (409), last admin (409), caller still an active admin (403). The last-admin check comes before the caller check so that in the race the loser gets the meaningful "last active admin" answer; both refuse the change either way.
+
+## D23: Deactivation and role changes end every session at once (2026-12-02, task H-008)
+- Context: a disabled user must not keep working, and a demoted admin must not keep admin rights. Access tokens carry the role and can't be revoked (D12); refresh tokens can (D17).
+- Decision:
+  - Deactivating a user revokes all their usable refresh tokens with reason `USER_DISABLED`. Changing their role revokes them with the new reason `ROLE_CHANGED` (migration V4 adds it, and `PASSWORD_CHANGED`, to the check constraint).
+  - The revocation runs in the same transaction as the change, so both commit together or not at all. Like a family revocation, it first locks the user's usable tokens and then runs one bulk update, so a refresh that is running at that moment can't slip a new token through.
+  - Reactivating a user revokes nothing; they sign in again with their password.
+- Why:
+  - The next refresh of any of the user's devices gets a `401`, so the change takes effect within the 15-minute lifetime of the access token they already hold, at most.
+  - After a role change the user signs in again, and the new token carries the new role. A promotion, too, only takes effect after a fresh password login.
+- Trade-offs / alternatives:
+  - An access token issued before the change keeps working for up to 15 minutes. I accept that, like D12: checking the database on every request would remove the main benefit of stateless JWTs, and the window is short.
+  - The user admin endpoints are the exception: every request there checks in the database that the caller is still an active admin (`403` otherwise). Without that, an admin deactivated a minute ago could reactivate themselves or create a new admin account with their old token, and the deactivation would be undone for good. It costs one primary-key lookup on rare admin requests; for role and active changes it reuses the locked admin rows from D21. `/auth/me` already reads the user from the database.
+  - A token blacklist or a per-user "tokens valid after" timestamp checked on every request would close the window, at the cost of a database or cache lookup per request. Worth it later if a customer needs instant lockout.
+
+## D24: Changing your own password keeps this session and ends the others (2026-12-02, task H-008)
+- Context: users need to change their password, often because they think someone else knows it. Then any session the other person has must end, but the user should not be thrown out of the page they are using.
+- Decision:
+  - `POST /api/v1/auth/change-password` needs an access token and `{currentPassword, newPassword}`.
+  - It checks, in order:
+    - the new password follows the password rules and differs from the current one (`400`, field `newPassword`);
+    - the account is still active (`401`);
+    - the login rate limit (`429`);
+    - the current password (`401` "Current password is incorrect").
+  - On success it stores the new hash and revokes every usable refresh token of the user with reason `PASSWORD_CHANGED`, except the family of the refresh-token cookie sent with the request, if that token is usable and belongs to this user. Without such a cookie every session ends.
+  - The BCrypt check and the new hash are computed outside any transaction (D16). The short write transaction locks the user's row and only writes if the stored hash is still the one the current password was checked against.
+- Why:
+  - The cookie travels to `/api/v1/auth/*` anyway, so it identifies the current session without any new client code.
+  - Sharing the login rate limiter (same key: client address and email) stops someone with a stolen access token from using this endpoint to guess the password, and they can't double their attempts by switching endpoints.
+  - The hash comparison in the write transaction means two parallel changes can't both win with the same old password.
+  - No `X-Requested-With` header is needed here: the request is authenticated by the bearer token, which a cross-site page can't send, and the cookie only decides which session survives.
+- Trade-offs / alternatives:
+  - The wrong-current-password answer is a `401`, like a failed login. A client that refreshes and retries on every `401` must treat this endpoint differently; the API docs say so. A `400` or `403` would avoid that, but would not match how a wrong password is answered elsewhere.
+  - Access tokens of the ended sessions work until they expire (at most 15 minutes), as in D23.
+  - No email is sent about the change yet; that belongs with notifications.
+
+## D25: Values of the wrong type are field errors (2026-12-02, task H-009)
+- Context: a JSON body with `"role": "BOSS"` or `"active": "yes"` used to get the general "Request body is missing or is not valid JSON." answer, and a path value like `/sla-policies/CRITICAL` got Spring's own message, which repeats the value that was sent. A client can't tell which field is wrong from either.
+- Decision:
+  - When Jackson rejects one value (a `MismatchedInputException` with a path), `GlobalExceptionHandler` answers `400 VALIDATION_FAILED` with one entry in `errors`: the field path in the same style as bean validation (`nested.count`, `items[1]`) and a message built from the type Java expected ("Must be one of: …", "Must be a whole number.", "Must be true or false.", "Must be text.").
+  - Path and query parameters that can't be converted get the same shape, with the parameter name as `field`.
+  - A body that is not JSON at all, or not an object, keeps the general message.
+  - A number too large for its field (Jackson's `InputCoercionException`) is "Is out of range." on that field, in the body and in the URL.
+  - Jackson's `ACCEPT_FLOAT_AS_INT` is switched off (`spring.jackson.deserialization.accept-float-as-int: false`), so `90.9` for a whole-number field is a field error instead of being cut to `90`.
+- Why: clients and the future frontend can show the error next to the right input, and the answer looks the same as every other validation error. Building the message from the expected type, never from the rejected value, means nothing the client sent is echoed back.
+- Trade-offs / alternatives: only the first wrong value is reported, because Jackson stops at the first one; bean validation errors come in a second round after that is fixed. Parsing every field as text and validating it myself would report all at once, but would throw away typed request records.
+
+## D26: Ticket priority lives in the `sla` package (2026-12-02, task H-009)
+- Context: `Priority` (LOW, MEDIUM, HIGH, URGENT) is needed by SLA policies now and by tickets from H-010 on.
+- Decision: `io.github.viveksadhu9725.helpdesk.sla.Priority`, with `oneLevelUp()` for escalation (URGENT stays URGENT). The constant order is the order from least to most urgent.
+- Why: the SLA package defines what each priority means (its deadlines). Tickets will depend on `sla` anyway (to compute due times), so the dependency goes one way: `ticket` → `sla`. Putting it in `ticket` would make `sla` depend on `ticket` and the two packages depend on each other.
+- Trade-offs / alternatives: a `common` package would also avoid the cycle, but `common` is for technical helpers, not domain types.
+
+## D27: Categories: unique names ignoring case, admin-only inactive list, delete with a seam (2026-12-02, task H-009)
+- Context: admins manage ticket categories; everyone signed in reads them.
+- Decision:
+  - Names are unique through a unique index on `lower(name)`, plus a check that names are trimmed and not empty. The service checks first for a clear `409`, and also turns a violation of that index (two parallel requests) into `409`.
+  - `GET /categories?all=true` from anyone but an admin is a `403`, through `@PreAuthorize("!#all or hasRole('ADMIN')")`. The role in the token is enough here: inactive categories are not secret, so this read does not check the database again.
+  - The list is sorted in Java (case-insensitive), not in SQL.
+  - `GET /categories/{id}` exists, for anyone signed in and also for inactive categories, so the `Location` header of a create points to something readable.
+  - `DELETE` deletes the row for now. `CategoryService.delete` documents the spot where, once tickets refer to categories, a category in use is deactivated instead.
+- Why: a 403 tells a client clearly that it asked for something it can't have; silently returning only active categories would hide a bug in the client. PostgreSQL orders text by the database's collation, which differs between installations (spaces and `/` are treated differently), so sorting a short list in Java gives the same order everywhere.
+- Trade-offs / alternatives: a `citext` column would also give case-insensitive uniqueness, but needs an extension and changes how every comparison works. `DELETE` answers `204` both when it deletes and (later) when it deactivates; the client can read the category afterwards to see which happened.
+
+## D28: SLA policies keyed by priority and checked in three places (2026-12-02, task H-009)
+- Context: each priority has a first-response and a resolution target in minutes. There are always exactly four.
+- Decision:
+  - `sla_policies` uses the priority as its primary key: there is no separate `id`, and the four rows are seeded by migration V6 and only updated (`PUT /sla-policies/{priority}`), never created or deleted. The table has `updated_at` only.
+  - Rules: both values are whole numbers from 1 to 86400 (60 days), and the first response is due before the resolution. The request record checks the range, the service checks the order (`400` on `firstResponseMinutes`), and the database checks all of it again.
+  - `SlaPolicy.dueTimes(from)` is a pure function (from + minutes, wall-clock); `SlaPolicyService.dueTimes(priority, from)` loads the current policy and calls it. Tickets that already have due times keep them when a policy changes.
+- Why: with a natural key there is nothing to keep in sync between an id and the priority, and an unknown priority in the URL is simply a `400`. The 60-day cap catches typos such as hours entered as minutes. Recomputing the deadlines of open tickets after a policy change would move deadlines customers were already promised.
+- Trade-offs / alternatives: the task list described an `id` and `created_at` as well; I left them out because the rows are never created through the application. Business hours and holidays are out of scope.
+
+## D29: Settings: a whitelist in code, defaults in code, a row only when changed (2026-12-02, task H-009)
+- Context: admins need to change a few values without a deploy (`ai.auto_apply_classification`, `ticket.auto_close_days`, `ticket.reopen_window_days`), and other code needs to read them with the right type.
+- Decision:
+  - The enum `SettingKey` holds each key with its type (`BOOLEAN` or `INTEGER`), default, range and description. It is the whitelist: any other key is `404`. The database accepts the same keys only (check constraint), so a new setting needs a constant and a migration.
+  - `app_settings` starts empty. A row means an admin changed the setting; the API shows that as `overridden`. Writes are one `INSERT ... ON CONFLICT (key) DO UPDATE`, which also records `updated_at` (from the application clock) and `updated_by`.
+  - Values are validated by type and range and stored in a canonical form (`"TRUE"` → `true`, `"05"` → `5`). The API returns typed JSON values. `PUT` accepts JSON booleans, numbers and text.
+  - Other code reads `settingsService.getBoolean(...)` / `getInt(...)`. Asking for the wrong type is an `IllegalArgumentException` (a bug). A stored value that is no longer valid (only possible by editing the database, or after narrowing a range) falls back to the default with a warning in the log.
+  - All settings endpoints, reads included, are admin-only and check that the caller is still an active admin.
+- Why: defaults in one place (the code) can't drift from seed rows, and "reset to default" later is just deleting the row. The upsert means two admins changing a setting for the first time at the same moment can't fail on a duplicate key. The fallback keeps one bad row from breaking every ticket operation that reads the setting; the warning makes it visible.
+- Trade-offs / alternatives: one table per setting type, or a JSON column, would let the database check types, but three settings don't justify it. Caching settings in memory would save a query per read; not needed at this size.
+
+## D30: One shared "still an active admin" check (2026-12-02, task H-009)
+- Context: D23 made user administration check in the database that the caller is still an active admin, because an access token stays valid for up to 15 minutes after a demotion. Categories, SLA policies and settings are admin changes too.
+- Decision: the check moved from `UserService` into the component `AdminAccess` (`user` package). Every admin write (and every settings read) calls `requireActiveAdmin(actorId)` first; a refusal is `403` "Your admin access has ended. Please sign in again." and a warning in the log. The role is still checked twice before that, as for users (D22): by a URL rule before the body is read, and by `@PreAuthorize`.
+- Why: one implementation means one message, one log line and one test for the rule, and a new admin feature only has to call it.
+- Trade-offs / alternatives: the same check could run in a filter for every admin URL, but then the URL list and the services would have to stay in sync; calling it in the service keeps it next to the code it protects.

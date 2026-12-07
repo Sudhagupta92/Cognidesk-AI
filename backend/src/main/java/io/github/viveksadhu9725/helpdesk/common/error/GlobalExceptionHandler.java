@@ -1,0 +1,204 @@
+package io.github.viveksadhu9725.helpdesk.common.error;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.TypeMismatchException;
+import org.springframework.context.MessageSourceResolvable;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
+import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterErrors;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/**
+ * Turns every exception thrown by a controller into an RFC 9457 {@code ProblemDetail}
+ * with an extra {@code code} property (see {@link ErrorCode}).
+ *
+ * <p>Extending {@link ResponseEntityExceptionHandler} lets Spring keep the right status for its
+ * own errors (unknown URL, wrong method, bad JSON, ...). This class adds the {@code code},
+ * the {@code errors} list for validation failures, and a safe 500 for anything unexpected.
+ */
+@RestControllerAdvice
+public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
+
+	private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+	private static final String VALIDATION_DETAIL = "Request validation failed.";
+
+	@ExceptionHandler(ApiException.class)
+	public ResponseEntity<ProblemDetail> handleApiException(ApiException ex) {
+		log.debug("Request failed with {}: {}", ex.getCode(), ex.getMessage());
+		ProblemDetail body = problem(ex.getStatus(), ex.getMessage(), ex.getCode());
+		return ResponseEntity.status(ex.getStatus()).body(body);
+	}
+
+	/** Validation outside bean validation, for example the password rules. Same shape as annotation failures. */
+	@ExceptionHandler(RequestValidationException.class)
+	public ResponseEntity<ProblemDetail> handleRequestValidation(RequestValidationException ex) {
+		return ResponseEntity.badRequest().body(validationProblem(ex.getErrors()));
+	}
+
+	/** Adds {@code Retry-After} (in seconds), so clients know when to try again. */
+	@ExceptionHandler(RateLimitedException.class)
+	public ResponseEntity<ProblemDetail> handleRateLimited(RateLimitedException ex) {
+		ProblemDetail body = problem(ex.getStatus(), ex.getMessage(), ex.getCode());
+		return ResponseEntity.status(ex.getStatus())
+			.header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+			.body(body);
+	}
+
+	/**
+	 * No valid access token. Reached from the security filters through
+	 * {@code ProblemDetailSecurityHandler}. The detail stays generic: the exact reason (expired,
+	 * bad signature, ...) would only help someone forging tokens.
+	 */
+	@ExceptionHandler(AuthenticationException.class)
+	public ResponseEntity<ProblemDetail> handleAuthentication(AuthenticationException ex) {
+		if (ex instanceof AuthenticationServiceException) {
+			// The server could not check the credentials (for example a failing dependency).
+			// That is our fault, not the client's, so it must not hide behind a 401.
+			return handleUnexpected(ex);
+		}
+		log.debug("Authentication failed: {}", ex.getMessage());
+		String detail = ex instanceof InvalidBearerTokenException ? "The access token is invalid or has expired."
+				: "Authentication is required to access this resource.";
+		return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+			.body(problem(HttpStatus.UNAUTHORIZED, detail, ErrorCode.UNAUTHORIZED));
+	}
+
+	/** Authenticated, but the role is not allowed (URL rules or {@code @PreAuthorize}). */
+	@ExceptionHandler(AccessDeniedException.class)
+	public ResponseEntity<ProblemDetail> handleAccessDenied(AccessDeniedException ex) {
+		log.debug("Access denied: {}", ex.getMessage());
+		return ResponseEntity.status(HttpStatus.FORBIDDEN)
+			.body(problem(HttpStatus.FORBIDDEN, "You do not have permission to perform this action.",
+					ErrorCode.FORBIDDEN));
+	}
+
+	/** Last resort. The real cause goes to the log only; the client gets a generic message. */
+	@ExceptionHandler(Exception.class)
+	public ResponseEntity<ProblemDetail> handleUnexpected(Exception ex) {
+		log.error("Unexpected error while handling a request", ex);
+		ProblemDetail body = problem(HttpStatus.INTERNAL_SERVER_ERROR, "An unexpected error occurred.",
+				ErrorCode.INTERNAL_ERROR);
+		return ResponseEntity.internalServerError().body(body);
+	}
+
+	/** {@code @Valid @RequestBody} failed. */
+	@Override
+	protected ResponseEntity<Object> handleMethodArgumentNotValid(MethodArgumentNotValidException ex,
+			HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+		List<FieldViolation> errors = new ArrayList<>();
+		ex.getBindingResult().getFieldErrors().forEach(error -> errors.add(toViolation(error)));
+		ex.getBindingResult()
+			.getGlobalErrors()
+			.forEach(error -> errors.add(new FieldViolation(error.getObjectName(), error.getDefaultMessage())));
+		return handleExceptionInternal(ex, validationProblem(errors), headers, status, request);
+	}
+
+	/** Constraints directly on controller parameters failed, for example {@code @RequestParam @Min(1) int size}. */
+	@Override
+	protected ResponseEntity<Object> handleHandlerMethodValidationException(HandlerMethodValidationException ex,
+			HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+		List<FieldViolation> errors = new ArrayList<>();
+		ex.getParameterValidationResults().forEach(result -> {
+			if (result instanceof ParameterErrors parameterErrors) {
+				parameterErrors.getFieldErrors().forEach(error -> errors.add(toViolation(error)));
+			}
+			else {
+				String parameter = result.getMethodParameter().getParameterName();
+				for (MessageSourceResolvable error : result.getResolvableErrors()) {
+					errors.add(new FieldViolation(parameter, error.getDefaultMessage()));
+				}
+			}
+		});
+		return handleExceptionInternal(ex, validationProblem(errors), headers, status, request);
+	}
+
+	/**
+	 * The body could not be turned into the request object. When the JSON is fine but one field has
+	 * a value of the wrong kind (an unknown enum constant, text where a number belongs, ...), the
+	 * answer names that field like any other validation error. Malformed or missing JSON gets one
+	 * generic message. The parser's own message is never returned: it can echo the rejected value
+	 * and internal class names.
+	 */
+	@Override
+	protected ResponseEntity<Object> handleHttpMessageNotReadable(HttpMessageNotReadableException ex,
+			HttpHeaders headers, HttpStatusCode status, WebRequest request) {
+		FieldViolation violation = ValueTypeErrors.fromJson(ex);
+		ProblemDetail body = violation != null ? validationProblem(List.of(violation))
+				: problem(HttpStatus.BAD_REQUEST, "Request body is missing or is not valid JSON.",
+						ErrorCode.VALIDATION_FAILED);
+		return handleExceptionInternal(ex, body, headers, status, request);
+	}
+
+	/**
+	 * A path or query parameter could not be converted, for example {@code ?size=many} or an unknown
+	 * enum constant in the path. Spring's own message repeats the rejected value; this one names the
+	 * parameter and what it must look like instead.
+	 */
+	@Override
+	protected ResponseEntity<Object> handleTypeMismatch(TypeMismatchException ex, HttpHeaders headers,
+			HttpStatusCode status, WebRequest request) {
+		String name = ex instanceof MethodArgumentTypeMismatchException mismatch ? mismatch.getName()
+				: ex.getPropertyName();
+		if (name == null) {
+			return super.handleTypeMismatch(ex, headers, status, request);
+		}
+		FieldViolation violation = new FieldViolation(name,
+				ValueTypeErrors.parameterMessage(ex.getRequiredType(), ex.getValue(), ex.getMostSpecificCause()));
+		return handleExceptionInternal(ex, validationProblem(List.of(violation)), headers, status, request);
+	}
+
+	/** Every response built by the parent class passes through here, so all of them get a code. */
+	@Override
+	protected ResponseEntity<Object> handleExceptionInternal(Exception ex, Object body, HttpHeaders headers,
+			HttpStatusCode statusCode, WebRequest request) {
+		if (statusCode.is5xxServerError()) {
+			log.error("Server error while handling a request", ex);
+		}
+		ResponseEntity<Object> response = super.handleExceptionInternal(ex, body, headers, statusCode, request);
+		if (response != null && response.getBody() instanceof ProblemDetail problem && !hasCode(problem)) {
+			problem.setProperty("code", ErrorCode.fromStatus(statusCode).name());
+		}
+		return response;
+	}
+
+	private static ProblemDetail validationProblem(List<FieldViolation> errors) {
+		ProblemDetail body = problem(HttpStatus.BAD_REQUEST, VALIDATION_DETAIL, ErrorCode.VALIDATION_FAILED);
+		body.setProperty("errors", errors);
+		return body;
+	}
+
+	private static ProblemDetail problem(HttpStatusCode status, String detail, ErrorCode code) {
+		ProblemDetail body = ProblemDetail.forStatusAndDetail(status, detail);
+		body.setProperty("code", code.name());
+		return body;
+	}
+
+	private static FieldViolation toViolation(FieldError error) {
+		return new FieldViolation(error.getField(), error.getDefaultMessage());
+	}
+
+	private static boolean hasCode(ProblemDetail problem) {
+		return problem.getProperties() != null && problem.getProperties().containsKey("code");
+	}
+
+}

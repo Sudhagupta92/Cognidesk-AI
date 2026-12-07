@@ -1,0 +1,25 @@
+# Local development. Activate with: ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
+# Outbound email uses Brevo SMTP defaults from application.yml populated via root .env
+# (MAIL_USERNAME = Brevo SMTP login, MAIL_PASSWORD = Brevo SMTP key, MAIL_FROM = verified sender).
+# For optional local Mailpit testing instead, either set Mailpit MAIL_* vars in .env or activate profiles "dev,mailpit".
+spring:
+  config:
+    # Reads the repository's .env (KEY=value lines are valid .properties) when it exists.
+    # Checks ../ (when run from backend/) and ./ (when run from the repo root).
+    # Real environment variables still win over values from the file.
+    import:
+      - optional:file:../.env[.properties]
+      - optional:file:.env[.properties]
+
+helpdesk:
+  mail:
+    app-base-url: ${APP_BASE_URL:http://localhost:5173}
+  refresh-token:
+    # The dev server runs on plain http://localhost, where a Secure cookie would not be sent back.
+    cookie-secure: false
+
+logging:
+  level:
+    io.github.viveksadhu9725.helpdesk: DEBUG
+    # Shows which migrations ran at startup.
+    org.flywaydb: INFO

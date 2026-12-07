@@ -1,10 +1,17 @@
 package io.github.viveksadhu9725.helpdesk.common.security;
 
+import java.util.List;
+
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -58,6 +65,7 @@ public class SecurityConfig {
 			@Qualifier("handlerExceptionResolver") HandlerExceptionResolver exceptionResolver) throws Exception {
 		ProblemDetailSecurityHandler problemHandler = new ProblemDetailSecurityHandler(exceptionResolver);
 		http
+			.cors(Customizer.withDefaults())
 			// Access tokens travel in a header that browsers never add on their own, so a cross-site
 			// request can't carry them. The one cookie (refresh token) is SameSite=Strict, and its
 			// endpoints also require a custom header (see AuthController and DECISIONS).
@@ -101,6 +109,21 @@ public class SecurityConfig {
 				.authenticationEntryPoint(problemHandler)
 				.accessDeniedHandler(problemHandler));
 		return http.build();
+	}
+
+	@Bean
+	public CorsConfigurationSource corsConfigurationSource(
+			@Value("${helpdesk.cors.allowed-origins:http://localhost:5173}") List<String> allowedOrigins) {
+		CorsConfiguration config = new CorsConfiguration();
+		config.setAllowedOrigins(allowedOrigins.stream().map(String::strip).filter(s -> !s.isBlank()).toList());
+		config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+		config.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Requested-With"));
+		config.setAllowCredentials(true);
+		config.setMaxAge(3600L);
+
+		UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+		source.registerCorsConfiguration("/**", config);
+		return source;
 	}
 
 	/**

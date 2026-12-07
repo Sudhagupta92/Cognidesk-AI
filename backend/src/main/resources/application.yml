@@ -58,9 +58,11 @@ spring:
           writetimeout: ${MAIL_TIMEOUT_MS:10000}
 
 server:
-  port: 8080
+  port: ${PORT:8080}
 
 helpdesk:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   mail:
     enabled: ${MAIL_ENABLED:true}
     from: ${MAIL_FROM:${MAIL_USERNAME:helpdesk@localhost}}

@@ -38,6 +38,12 @@ import type {
   UserResponse,
 } from '../types/api';
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
+
+function buildUrl(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: ErrorCode;
@@ -132,7 +138,7 @@ async function parseProblemDetail(response: Response): Promise<ApiError> {
 }
 
 async function callRefreshEndpoint(): Promise<Response> {
-  return fetch('/api/v1/auth/refresh', {
+  return fetch(buildUrl('/api/v1/auth/refresh'), {
     method: 'POST',
     credentials: 'include',
     headers: {
@@ -203,7 +209,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return merged;
   };
 
-  let response = await fetch(path, {
+  let response = await fetch(buildUrl(path), {
     method,
     credentials: 'include',
     headers: buildHeaders(inMemoryAccessToken),
@@ -213,7 +219,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   if (response.status === 401 && !skipAuth && !skipAuthRefresh) {
     const refreshed = await refreshSession();
     if (refreshed?.accessToken) {
-      response = await fetch(path, {
+      response = await fetch(buildUrl(path), {
         method,
         credentials: 'include',
         headers: buildHeaders(refreshed.accessToken),

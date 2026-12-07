@@ -119,4 +119,4 @@ The application is prepared for repository publishing and production configurati
 
 ## License
 
-[MIT](LICENSE) © 2026 Vivek Sadhu
+[MIT](https://github.com/Sudhagupta92/Cognidesk-AI/blob/main/LICENSE) © 2026 Sudha Kumari

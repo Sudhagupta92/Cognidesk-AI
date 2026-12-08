@@ -9,15 +9,23 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  * Outbound application mail and frontend link configuration bound from {@code helpdesk.mail.*}.
  */
 @ConfigurationProperties("helpdesk.mail")
-public record HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl) {
+public record HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl, String provider,
+		String brevoApiKey, int timeoutMs) {
 
 	@ConstructorBinding
 	public HelpdeskMailProperties {
 		from = from == null ? "" : from.strip();
 		appBaseUrl = normalizeBaseUrl(appBaseUrl, enabled);
+		provider = (provider == null || provider.isBlank()) ? "smtp" : provider.strip().toLowerCase();
+		brevoApiKey = brevoApiKey == null ? "" : brevoApiKey.strip();
+		timeoutMs = timeoutMs <= 0 ? 10_000 : timeoutMs;
 		if (enabled && from.isBlank()) {
 			throw new IllegalArgumentException("MAIL_FROM must not be blank when MAIL_ENABLED=true.");
 		}
+	}
+
+	public HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl) {
+		this(enabled, from, appBaseUrl, "smtp", "", 10_000);
 	}
 
 	/**

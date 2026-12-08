@@ -3,6 +3,7 @@ package io.github.viveksadhu9725.helpdesk.mail;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.mail.MailAuthenticationException;
@@ -21,6 +22,7 @@ import org.springframework.stereotype.Service;
  * errors without throwing upstream HTTP errors that could enable account enumeration.
  */
 @Service
+@ConditionalOnProperty(name = "helpdesk.mail.provider", havingValue = "smtp", matchIfMissing = true)
 public class SmtpEmailService implements EmailService {
 
 	static final String RESET_SUBJECT = "Cognidesk AI - Reset your password";

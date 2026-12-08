@@ -65,6 +65,9 @@ helpdesk:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   mail:
     enabled: ${MAIL_ENABLED:true}
+    provider: ${MAIL_PROVIDER:smtp}
+    brevo-api-key: ${BREVO_API_KEY:}
+    timeout-ms: ${MAIL_TIMEOUT_MS:10000}
     from: ${MAIL_FROM:${MAIL_USERNAME:helpdesk@localhost}}
     app-base-url: ${APP_BASE_URL:http://localhost:5173}
   # Access tokens. JWT_SECRET has no default on purpose: without a valid secret (base64,

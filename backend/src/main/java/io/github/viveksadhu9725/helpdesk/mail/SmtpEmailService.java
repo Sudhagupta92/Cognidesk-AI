@@ -22,7 +22,8 @@ import org.springframework.stereotype.Service;
  * errors without throwing upstream HTTP errors that could enable account enumeration.
  */
 @Service
-@ConditionalOnProperty(name = "helpdesk.mail.provider", havingValue = "smtp", matchIfMissing = true)
+@org.springframework.boot.autoconfigure.condition.ConditionalOnExpression(
+		"\"${helpdesk.mail.provider:smtp}\" == 'smtp' or \"${helpdesk.mail.provider:smtp}\" == 'mailpit' or \"${helpdesk.mail.provider:smtp}\" == 'brevo'")
 public class SmtpEmailService implements EmailService {
 
 	static final String RESET_SUBJECT = "Cognidesk AI - Reset your password";
@@ -47,9 +48,10 @@ public class SmtpEmailService implements EmailService {
 		}
 		JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
 		if (mailSender == null) {
-			log.warn("MAIL_ENABLED=true but JavaMailSender is not configured (set MAIL_HOST or enable mailpit profile).");
+			log.error("MAIL_ENABLED=true but the SMTP sender is not configured; OTP email delivery is unavailable.");
 			return;
 		}
+		configureProviderTransport(mailSender);
 		if (mailSender instanceof JavaMailSenderImpl impl) {
 			if (isBlank(impl.getHost())) {
 				log.warn("MAIL_ENABLED=true but MAIL_HOST is blank; password reset emails cannot be sent.");
@@ -75,7 +77,9 @@ public class SmtpEmailService implements EmailService {
 			return;
 		}
 		JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+		configureProviderTransport(mailSender);
 		if (mailSender == null || !hasUsableTransportConfig(mailSender)) {
+			log.error("Password reset email was not sent: SMTP sender is unavailable or misconfigured.");
 			return;
 		}
 
@@ -100,7 +104,9 @@ public class SmtpEmailService implements EmailService {
 			return;
 		}
 		JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+		configureProviderTransport(mailSender);
 		if (mailSender == null || !hasUsableTransportConfig(mailSender)) {
+			log.error("Password reset OTP email was not sent: SMTP sender is unavailable or misconfigured.");
 			return;
 		}
 
@@ -115,6 +121,10 @@ public class SmtpEmailService implements EmailService {
 	}
 
 	private void sendMessage(JavaMailSender mailSender, String from, String toEmail, String subject, String text) {
+		if (!hasUsableTransportConfig(mailSender)) {
+			log.error("Password reset email was not sent: SMTP configuration is incomplete.");
+			return;
+		}
 		SimpleMailMessage message = new SimpleMailMessage();
 		message.setFrom(from);
 		message.setTo(toEmail);
@@ -126,14 +136,38 @@ public class SmtpEmailService implements EmailService {
 			log.info("Dispatched password reset email via {}", endpointLabel(mailSender));
 		}
 		catch (MailAuthenticationException ex) {
-			log.warn("SMTP authentication failed via {} ({}) - check MAIL_USERNAME and MAIL_PASSWORD (SMTP key).",
+			log.error("SMTP authentication failed via {} ({}). Check the Brevo SMTP login and SMTP key.",
 					endpointLabel(mailSender), ex.getClass().getSimpleName());
 		}
 		catch (MailSendException ex) {
-			log.warn("Failed to deliver password reset email via {} ({})", endpointLabel(mailSender), safeCauseSummary(ex));
+			log.error("SMTP rejected or failed to deliver password reset email via {} ({})", endpointLabel(mailSender), safeCauseSummary(ex));
 		}
 		catch (MailException ex) {
-			log.warn("Mail transport error via {} ({})", endpointLabel(mailSender), safeCauseSummary(ex));
+			log.error("SMTP transport failed; password reset email was not sent via {} ({})", endpointLabel(mailSender), safeCauseSummary(ex));
+		}
+	}
+
+	private void configureProviderTransport(JavaMailSender mailSender) {
+		if (!(mailSender instanceof JavaMailSenderImpl impl)) {
+			return;
+		}
+		if (properties.provider().equals("mailpit")) {
+			impl.setHost("localhost");
+			impl.setPort(1025);
+			impl.setUsername("");
+			impl.setPassword("");
+			impl.getJavaMailProperties().setProperty("mail.smtp.auth", "false");
+			impl.getJavaMailProperties().setProperty("mail.smtp.starttls.enable", "false");
+			impl.getJavaMailProperties().setProperty("mail.smtp.starttls.required", "false");
+		}
+		else if (properties.provider().equals("brevo")) {
+			impl.setHost("smtp-relay.brevo.com");
+			impl.setPort(587);
+			impl.setUsername(properties.smtpUsername());
+			impl.setPassword(properties.smtpPassword());
+			impl.getJavaMailProperties().setProperty("mail.smtp.auth", "true");
+			impl.getJavaMailProperties().setProperty("mail.smtp.starttls.enable", "true");
+			impl.getJavaMailProperties().setProperty("mail.smtp.starttls.required", "true");
 		}
 	}
 
@@ -168,12 +202,8 @@ public class SmtpEmailService implements EmailService {
 
 	private static String safeCauseSummary(MailException ex) {
 		Throwable cause = ex.getMostSpecificCause();
-		String message = cause.getMessage();
-		if (isBlank(message) || message.contains("token=")) {
-			return cause.getClass().getSimpleName();
-		}
-		String firstLine = message.lines().findFirst().orElse("").strip();
-		return cause.getClass().getSimpleName() + ": " + firstLine;
+		// SMTP exception text can contain recipient/message details. Keep diagnostics non-sensitive.
+		return cause.getClass().getSimpleName();
 	}
 
 	private static boolean isBlank(String value) {

@@ -1,7 +1,5 @@
-# Local development. Activate with: ./mvnw spring-boot:run -Dspring-boot.run.profiles=dev
-# Outbound email uses Brevo SMTP defaults from application.yml populated via root .env
-# (MAIL_USERNAME = Brevo SMTP login, MAIL_PASSWORD = Brevo SMTP key, MAIL_FROM = verified sender).
-# For optional local Mailpit testing instead, either set Mailpit MAIL_* vars in .env or activate profiles "dev,mailpit".
+# Local development. Mailpit captures reset emails at http://localhost:8025.
+# Production deployments use application-prod.yml and their configured Brevo credentials.
 spring:
   config:
     # Reads the repository's .env (KEY=value lines are valid .properties) when it exists.
@@ -10,9 +8,24 @@ spring:
     import:
       - optional:file:../.env[.properties]
       - optional:file:.env[.properties]
+  mail:
+    host: localhost
+    port: 1025
+    username: ""
+    password: ""
+    properties:
+      mail:
+        smtp:
+          auth: false
+          starttls:
+            enable: false
+            required: false
 
 helpdesk:
   mail:
+    enabled: true
+    provider: ${MAIL_PROVIDER:mailpit}
+    from: ${MAIL_FROM:helpdesk@localhost}
     app-base-url: ${APP_BASE_URL:http://localhost:5173}
   refresh-token:
     # The dev server runs on plain http://localhost, where a Secure cookie would not be sent back.

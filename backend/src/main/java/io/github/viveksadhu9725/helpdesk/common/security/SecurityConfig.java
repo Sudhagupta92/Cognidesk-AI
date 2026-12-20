@@ -98,7 +98,7 @@ public class SecurityConfig {
 				.requestMatchers(HttpMethod.PATCH, "/api/v1/tickets/**").hasAnyRole("AGENT", "ADMIN")
 				// Knowledge base admin and authenticated RAG assistant.
 				.requestMatchers("/api/v1/kb", "/api/v1/kb/**").hasRole("ADMIN")
-				.requestMatchers(HttpMethod.POST, "/api/v1/ai/ask").authenticated()
+				.requestMatchers(HttpMethod.POST, "/api/v1/ai/ask").hasAnyRole("CUSTOMER", "AGENT", "ADMIN")
 				.anyRequest().authenticated())
 			.oauth2ResourceServer(resourceServer -> resourceServer
 				.bearerTokenResolver(bearerTokenResolver())

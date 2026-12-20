@@ -3,6 +3,7 @@ package io.github.viveksadhu9725.helpdesk.rag;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -39,6 +40,7 @@ public class RagAssistantController {
 	}
 
 	@PostMapping("/ask")
+	@PreAuthorize("hasAnyRole('CUSTOMER', 'AGENT', 'ADMIN')")
 	@Operation(summary = "Ask the RAG support assistant",
 			description = "Retrieves relevant active knowledge base chunks and returns an answer grounded strictly in them with verified citations.")
 	@ApiResponse(responseCode = "200", description = "Grounded answer (or clear notice if context is insufficient)")

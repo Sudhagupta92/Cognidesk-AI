@@ -10,22 +10,36 @@ import org.springframework.boot.context.properties.bind.ConstructorBinding;
  */
 @ConfigurationProperties("helpdesk.mail")
 public record HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl, String provider,
-		String brevoApiKey, int timeoutMs) {
+		String brevoApiKey, int timeoutMs, String smtpUsername, String smtpPassword) {
 
 	@ConstructorBinding
 	public HelpdeskMailProperties {
 		from = from == null ? "" : from.strip();
 		appBaseUrl = normalizeBaseUrl(appBaseUrl, enabled);
 		provider = (provider == null || provider.isBlank()) ? "smtp" : provider.strip().toLowerCase();
+		if (!provider.equals("smtp") && !provider.equals("mailpit") && !provider.equals("brevo")
+				&& !provider.equals("brevo-api")) {
+			throw new IllegalArgumentException("MAIL_PROVIDER must be mailpit, brevo, or brevo-api.");
+		}
 		brevoApiKey = brevoApiKey == null ? "" : brevoApiKey.strip();
+		smtpUsername = smtpUsername == null ? "" : smtpUsername.strip();
+		smtpPassword = smtpPassword == null ? "" : smtpPassword;
 		timeoutMs = timeoutMs <= 0 ? 10_000 : timeoutMs;
 		if (enabled && from.isBlank()) {
 			throw new IllegalArgumentException("MAIL_FROM must not be blank when MAIL_ENABLED=true.");
 		}
+		if (enabled && provider.equals("brevo") && from.equalsIgnoreCase("helpdesk@localhost")) {
+			throw new IllegalArgumentException("MAIL_FROM must be a verified Brevo sender when MAIL_PROVIDER=brevo.");
+		}
 	}
 
 	public HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl) {
-		this(enabled, from, appBaseUrl, "smtp", "", 10_000);
+		this(enabled, from, appBaseUrl, "smtp", "", 10_000, "", "");
+	}
+
+	public HelpdeskMailProperties(boolean enabled, String from, String appBaseUrl, String provider,
+			String brevoApiKey, int timeoutMs) {
+		this(enabled, from, appBaseUrl, provider, brevoApiKey, timeoutMs, "", "");
 	}
 
 	/**

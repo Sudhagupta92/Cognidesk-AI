@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   Sparkles,
   Ticket,
+  Moon,
+  Sun,
   UserCog,
   Users,
   X,
@@ -68,6 +70,12 @@ export function Layout() {
   const navigate = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('cognidesk-theme') === 'dark');
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('cognidesk-theme', darkMode ? 'dark' : 'light');
+  }, [darkMode]);
 
   const healthQuery = useQuery({
     queryKey: ['actuator', 'health'],
@@ -178,6 +186,10 @@ export function Layout() {
       <div className="lg:pl-64">
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white/90 px-4 backdrop-blur-xs sm:px-6 lg:px-8">
           <div className="flex items-center gap-3">
+            <button type="button" onClick={() => setDarkMode((current) => !current)} aria-label={`Switch to ${darkMode ? 'light' : 'dark'} mode`} className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              <span className="hidden sm:inline">{darkMode ? 'Light mode' : 'Dark mode'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setMobileOpen(true)}

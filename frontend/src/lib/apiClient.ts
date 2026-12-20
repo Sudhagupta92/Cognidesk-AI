@@ -27,6 +27,7 @@ import type {
   SettingResponse,
   SlaPolicyResponse,
   TicketResponse,
+  TicketMessageResponse,
   TicketStatus,
   UpdateCategoryRequest,
   UpdateKbDocumentRequest,
@@ -456,6 +457,12 @@ export const api = {
   },
 
   tickets: {
+    messages(id: number): Promise<TicketMessageResponse[]> {
+      return request<TicketMessageResponse[]>(`/api/v1/tickets/${id}/messages`);
+    },
+    sendMessage(id: number, body: string): Promise<TicketMessageResponse> {
+      return request<TicketMessageResponse>(`/api/v1/tickets/${id}/messages`, { method: 'POST', body: { body } });
+    },
     list(params: ListTicketsParams = {}): Promise<PageResponse<TicketResponse>> {
       const search = new URLSearchParams();
       if (params.status && params.status !== 'ALL') {

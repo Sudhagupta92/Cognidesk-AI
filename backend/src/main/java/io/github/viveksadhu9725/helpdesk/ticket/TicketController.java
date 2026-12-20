@@ -2,6 +2,7 @@ package io.github.viveksadhu9725.helpdesk.ticket;
 
 import java.net.URI;
 import java.util.Set;
+import java.util.List;
 
 import org.springframework.data.domain.Sort;
 import org.springframework.data.domain.Sort.Direction;
@@ -25,7 +26,9 @@ import io.github.viveksadhu9725.helpdesk.common.web.PageRequests;
 import io.github.viveksadhu9725.helpdesk.common.web.PageResponse;
 import io.github.viveksadhu9725.helpdesk.sla.Priority;
 import io.github.viveksadhu9725.helpdesk.ticket.dto.CreateTicketRequest;
+import io.github.viveksadhu9725.helpdesk.ticket.dto.CreateTicketMessageRequest;
 import io.github.viveksadhu9725.helpdesk.ticket.dto.TicketResponse;
+import io.github.viveksadhu9725.helpdesk.ticket.dto.TicketMessageResponse;
 import io.github.viveksadhu9725.helpdesk.ticket.dto.UpdateTicketRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -55,9 +58,24 @@ public class TicketController {
 	static final Sort DEFAULT_SORT = Sort.by(Direction.DESC, "createdAt");
 
 	private final TicketService ticketService;
+	private final TicketConversationService conversationService;
 
-	public TicketController(TicketService ticketService) {
+	public TicketController(TicketService ticketService, TicketConversationService conversationService) {
 		this.ticketService = ticketService;
+		this.conversationService = conversationService;
+	}
+
+	@GetMapping("/{id}/messages")
+	@Operation(summary = "Get ticket conversation")
+	public List<TicketMessageResponse> messages(@PathVariable long id, @AuthenticationPrincipal Jwt jwt) {
+		return conversationService.list(CurrentUser.id(jwt), id);
+	}
+
+	@PostMapping("/{id}/messages")
+	@Operation(summary = "Send a ticket conversation message")
+	public ResponseEntity<TicketMessageResponse> sendMessage(@PathVariable long id,
+			@Valid @RequestBody CreateTicketMessageRequest request, @AuthenticationPrincipal Jwt jwt) {
+		return ResponseEntity.status(201).body(conversationService.send(CurrentUser.id(jwt), id, request));
 	}
 
 	@PostMapping

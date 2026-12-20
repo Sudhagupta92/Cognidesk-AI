@@ -179,6 +179,15 @@ export interface TicketResponse {
   updatedAt: string;
 }
 
+export interface TicketMessageResponse {
+  id: number;
+  body: string;
+  senderId: number;
+  senderName: string;
+  senderRole: Role;
+  createdAt: string;
+}
+
 export interface CreateTicketRequest {
   subject: string;
   description: string;

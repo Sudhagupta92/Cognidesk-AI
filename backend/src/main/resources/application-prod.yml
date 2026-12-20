@@ -25,4 +25,6 @@ helpdesk:
     provider: ${MAIL_PROVIDER:brevo-api}
     brevo-api-key: ${BREVO_API_KEY:}
     from: ${MAIL_FROM:}
+    smtp-username: ${MAIL_USERNAME:}
+    smtp-password: ${MAIL_PASSWORD:}
     app-base-url: ${APP_BASE_URL:}

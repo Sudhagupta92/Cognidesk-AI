@@ -101,20 +101,44 @@ class SmtpEmailServiceTest {
 
 	@Test
 	void allowsUnauthenticatedLocalMailpitDeliveryWithoutCredentials() {
-		JavaMailSenderImpl mailSender = mock(JavaMailSenderImpl.class);
-		Properties javaMailProps = new Properties();
-		javaMailProps.setProperty("mail.smtp.auth", "false");
-		org.mockito.Mockito.when(mailSender.getHost()).thenReturn("localhost");
-		org.mockito.Mockito.when(mailSender.getPort()).thenReturn(1025);
-		org.mockito.Mockito.when(mailSender.getJavaMailProperties()).thenReturn(javaMailProps);
+		JavaMailSenderImpl mailSender = org.mockito.Mockito.spy(new JavaMailSenderImpl());
+		org.mockito.Mockito.doNothing().when(mailSender).send(any(SimpleMailMessage.class));
 
 		ObjectProvider<JavaMailSender> provider = providerReturning(mailSender);
-		var props = new HelpdeskMailProperties(true, "helpdesk@localhost", "http://localhost:5173");
+		var props = new HelpdeskMailProperties(true, "helpdesk@localhost", "http://localhost:5173", "mailpit", "",
+				10_000);
 		var service = new SmtpEmailService(provider, props);
 
-		service.sendPasswordResetEmail("asha@example.com", "http://localhost:5173/reset-password?token=tok123");
+		service.sendPasswordResetOtpEmail("asha@example.com", "482910");
 
+		assertThat(mailSender.getHost()).isEqualTo("localhost");
+		assertThat(mailSender.getPort()).isEqualTo(1025);
+		assertThat(mailSender.getJavaMailProperties().getProperty("mail.smtp.auth")).isEqualTo("false");
+		assertThat(mailSender.getJavaMailProperties().getProperty("mail.smtp.starttls.enable")).isEqualTo("false");
 		verify(mailSender).send(any(SimpleMailMessage.class));
+	}
+
+	@Test
+	void configuresBrevoSmtpWithEnvironmentCredentialsAndStartTls() {
+		JavaMailSenderImpl mailSender = org.mockito.Mockito.spy(new JavaMailSenderImpl());
+		org.mockito.Mockito.doNothing().when(mailSender).send(any(SimpleMailMessage.class));
+
+		ObjectProvider<JavaMailSender> provider = providerReturning(mailSender);
+		var props = new HelpdeskMailProperties(true, "verified-sender@example.com", "http://localhost:5173", "brevo",
+				"", 10_000, "brevo-smtp-login", "brevo-smtp-key");
+		var service = new SmtpEmailService(provider, props);
+
+		service.sendPasswordResetOtpEmail("asha@gmail.com", "482910");
+
+		assertThat(mailSender.getHost()).isEqualTo("smtp-relay.brevo.com");
+		assertThat(mailSender.getPort()).isEqualTo(587);
+		assertThat(mailSender.getUsername()).isEqualTo("brevo-smtp-login");
+		assertThat(mailSender.getPassword()).isEqualTo("brevo-smtp-key");
+		assertThat(mailSender.getJavaMailProperties().getProperty("mail.smtp.auth")).isEqualTo("true");
+		assertThat(mailSender.getJavaMailProperties().getProperty("mail.smtp.starttls.enable")).isEqualTo("true");
+		ArgumentCaptor<SimpleMailMessage> captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+		verify(mailSender).send(captor.capture());
+		assertThat(captor.getValue().getTo()).containsExactly("asha@gmail.com");
 	}
 
 	@SuppressWarnings("unchecked")

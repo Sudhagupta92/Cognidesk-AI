@@ -38,21 +38,19 @@ spring:
       max-request-size: 6MB
 
   mail:
-    # Default SMTP settings target Brevo SMTP (smtp-relay.brevo.com:587, STARTTLS).
-    # Supply MAIL_USERNAME (Brevo SMTP login), MAIL_PASSWORD (Brevo SMTP key), and MAIL_FROM via
-    # .env / environment variables, or override with Mailpit settings (or activate the "mailpit" profile) locally.
-    host: ${MAIL_HOST:smtp-relay.brevo.com}
-    port: ${MAIL_PORT:587}
+    # Safe local default. Production overrides these values in application-prod.yml.
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
     username: ${MAIL_USERNAME:}
     password: ${MAIL_PASSWORD:}
     default-encoding: UTF-8
     properties:
       mail:
         smtp:
-          auth: ${MAIL_SMTP_AUTH:true}
+          auth: ${MAIL_SMTP_AUTH:false}
           starttls:
-            enable: ${MAIL_SMTP_STARTTLS:true}
-            required: ${MAIL_SMTP_STARTTLS:true}
+            enable: ${MAIL_SMTP_STARTTLS:false}
+            required: ${MAIL_SMTP_STARTTLS:false}
           connectiontimeout: ${MAIL_TIMEOUT_MS:10000}
           timeout: ${MAIL_TIMEOUT_MS:10000}
           writetimeout: ${MAIL_TIMEOUT_MS:10000}
@@ -60,15 +58,22 @@ spring:
 server:
   port: ${PORT:8080}
 
+# MVC debug messages include deserialized request bodies, including password reset OTPs.
+logging:
+  level:
+    org.springframework.web.servlet.mvc.method.annotation.RequestResponseBodyMethodProcessor: WARN
+
 helpdesk:
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173}
   mail:
     enabled: ${MAIL_ENABLED:true}
-    provider: ${MAIL_PROVIDER:smtp}
+    provider: ${MAIL_PROVIDER:mailpit}
     brevo-api-key: ${BREVO_API_KEY:}
     timeout-ms: ${MAIL_TIMEOUT_MS:10000}
-    from: ${MAIL_FROM:${MAIL_USERNAME:helpdesk@localhost}}
+    from: ${MAIL_FROM:helpdesk@localhost}
+    smtp-username: ${MAIL_USERNAME:}
+    smtp-password: ${MAIL_PASSWORD:}
     app-base-url: ${APP_BASE_URL:http://localhost:5173}
   # Access tokens. JWT_SECRET has no default on purpose: without a valid secret (base64,
   # at least 256 bits) the application refuses to start, in every profile (see JwtProperties).

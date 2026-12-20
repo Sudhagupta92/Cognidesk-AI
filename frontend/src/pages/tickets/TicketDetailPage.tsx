@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, CheckCircle2, Clock, Loader2, RotateCcw, Save, UserCheck, UserX } from 'lucide-react';
 import { ErrorAlert } from '../../components/ErrorAlert';
+import { TicketConversation } from '../../components/TicketConversation';
 import { PriorityBadge, TicketStatusBadge } from '../../components/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
 import { api } from '../../lib/apiClient';
@@ -221,6 +222,8 @@ export function TicketDetailPage({ backTo }: { backTo: string }) {
             <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Description</h2>
             <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-800">{ticket.description}</p>
           </section>
+
+          <TicketConversation ticketId={ticket.id} />
 
           <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
             <div className="flex items-center gap-2">
